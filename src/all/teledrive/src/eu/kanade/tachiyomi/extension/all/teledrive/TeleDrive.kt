@@ -40,6 +40,7 @@ import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.incrementAndFetch
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 @Source
@@ -55,6 +56,7 @@ abstract class TeleDrive :
 
     private val syncMutex = Mutex()
     private val indexGeneration = AtomicLong(0L)
+    private var lastSyncAt: Instant? = null
     private val telegramSemaphore = Semaphore(MAX_CONCURRENT_TELEGRAM_REQUESTS, true)
     private val filePathCache = object : LinkedHashMap<String, CachedFilePath>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedFilePath>?): Boolean = size > MAX_CACHED_FILE_PATHS
@@ -184,8 +186,15 @@ abstract class TeleDrive :
         }
 
         val state = catalogStore.load()
+        val now = Clock.System.now()
+        val previousSync = lastSyncAt
+        if (previousSync != null && now - previousSync < SYNC_COOLDOWN && state.pendingFoldersFileId == null) {
+            return@withLock state
+        }
+
         val channelFilter = configuredChannelId
         var pendingFoldersUpdateId = -1L
+        var changed = false
 
         while (true) {
             val url = botApiUrl(token, "getUpdates").newBuilder()
@@ -206,24 +215,28 @@ abstract class TeleDrive :
             val response = try {
                 client.call(request, ensureSuccess = false)
             } catch (e: IOException) {
+                if (changed && generation == indexGeneration.load()) {
+                    catalogStore.save(state)
+                }
                 if (state.entries.isEmpty()) throw e
                 return@withLock state
             }
 
             val payload = response.parseAs<TelegramResponse<List<TelegramUpdate>>>()
             if (!payload.ok) {
+                if (changed && generation == indexGeneration.load()) {
+                    catalogStore.save(state)
+                }
                 throw IOException(formatTelegramError(payload.errorCode, payload.description))
             }
 
             val updates = payload.result.orEmpty()
             if (updates.isEmpty()) break
 
-            var changed = false
+            var batchMaxUpdateId = state.lastUpdateId
             for (update in updates) {
-                val prevLast = state.lastUpdateId
-                if (prevLast == null || update.updateId > prevLast) {
-                    state.lastUpdateId = update.updateId
-                    changed = true
+                if (batchMaxUpdateId == null || update.updateId > batchMaxUpdateId) {
+                    batchMaxUpdateId = update.updateId
                 }
 
                 val post = update.post ?: continue
@@ -265,8 +278,9 @@ abstract class TeleDrive :
                 }
             }
 
-            if (changed && generation == indexGeneration.load()) {
-                catalogStore.save(state)
+            if (batchMaxUpdateId != state.lastUpdateId) {
+                state.lastUpdateId = batchMaxUpdateId
+                changed = true
             }
 
             if (updates.size < GET_UPDATES_LIMIT) break
@@ -277,6 +291,9 @@ abstract class TeleDrive :
             val manifest = try {
                 fetchFoldersManifest(token, foldersFileId)
             } catch (e: IOException) {
+                if (changed && generation == indexGeneration.load()) {
+                    catalogStore.save(state)
+                }
                 if (state.entries.isEmpty() || e.message?.startsWith(TELEGRAM_API_ERROR_PREFIX) == true) throw e
                 return@withLock state
             }
@@ -287,9 +304,15 @@ abstract class TeleDrive :
                 }
             }
             state.pendingFoldersFileId = null
-            if (generation == indexGeneration.load()) {
-                catalogStore.save(state)
-            }
+            changed = true
+        }
+
+        if (changed && generation == indexGeneration.load()) {
+            catalogStore.save(state)
+        }
+
+        if (generation == indexGeneration.load()) {
+            lastSyncAt = Clock.System.now()
         }
 
         state
@@ -500,6 +523,7 @@ abstract class TeleDrive :
                 val value = (newValue as String).trim()
                 summary = if (value.isNotEmpty()) "Configured" else "Token from @BotFather"
                 clearFilePathCache()
+                lastSyncAt = null
                 true
             }
         }.also(screen::addPreference)
@@ -548,6 +572,7 @@ abstract class TeleDrive :
                     indexGeneration.incrementAndFetch()
                     catalogStore.clear()
                     clearFilePathCache()
+                    lastSyncAt = null
                     Toast.makeText(screen.context, "Local TeleDrive index cleared", Toast.LENGTH_SHORT).show()
                 }
                 // Always keep unchecked so it works as a repeatable action toggle
@@ -583,6 +608,7 @@ abstract class TeleDrive :
         private const val MAX_CONCURRENT_TELEGRAM_REQUESTS = 3
         private const val MAX_CACHED_FILE_PATHS = 256
         private val FILE_PATH_CACHE_TTL = 45.minutes
+        private val SYNC_COOLDOWN = 10.seconds
 
         private val STALE_FILE_CODES = setOf(400, 403, 404)
     }
