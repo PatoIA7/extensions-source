@@ -399,8 +399,14 @@ abstract class TeleDrive :
             .fetch(Fetch.NONE)
             .build()
 
-        val payload = chain.proceed(request).parseAs<TelegramResponse<TelegramFile>>()
+        val response = chain.proceed(request)
+        val httpCode = response.code
+        val payload = response.parseAs<TelegramResponse<TelegramFile>>()
         if (!payload.ok) {
+            if (httpCode == HTTP_BAD_REQUEST || payload.errorCode == HTTP_BAD_REQUEST) {
+                evictCachedFilePath(fileId)
+                catalogStore.removeFileId(fileId)
+            }
             throw IOException(formatTelegramError(payload.errorCode, payload.description))
         }
         val path = payload.result?.filePath
@@ -619,6 +625,7 @@ abstract class TeleDrive :
         private val FILE_PATH_CACHE_TTL = 45.minutes
         private val SYNC_COOLDOWN = 10.seconds
 
+        private const val HTTP_BAD_REQUEST = 400
         private val STALE_FILE_CODES = setOf(400, 403, 404)
     }
 }

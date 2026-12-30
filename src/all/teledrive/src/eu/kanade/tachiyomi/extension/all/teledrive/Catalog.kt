@@ -67,6 +67,21 @@ class CatalogStore(private val file: File) {
     }
 
     @Synchronized
+    fun removeFileId(fileId: String): Boolean {
+        val state = load()
+        val removedIds = state.entries.entries
+            .filter { it.value.telegramFileId == fileId }
+            .map { it.key }
+        if (removedIds.isEmpty()) return false
+        for (messageId in removedIds) {
+            state.entries.remove(messageId)
+            state.overrides.remove(messageId)
+        }
+        save(state)
+        return true
+    }
+
+    @Synchronized
     fun clear() {
         file.delete()
         File(file.parentFile, "${file.name}.tmp").delete()
