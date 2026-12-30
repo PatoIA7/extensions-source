@@ -1,0 +1,38 @@
+name: Build TeleDrive
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'src/all/teledrive/**'
+      - '.github/workflows/build_teledrive.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build TeleDrive Debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Build TeleDrive debug APK
+        run: ./gradlew :src:all:teledrive:assembleDebug
+
+      - name: Upload TeleDrive APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: teledrive-extension-apk
+          path: src/all/teledrive/build/outputs/apk/debug/*.apk
