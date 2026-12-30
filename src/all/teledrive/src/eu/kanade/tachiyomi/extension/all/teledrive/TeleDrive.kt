@@ -246,15 +246,29 @@ abstract class TeleDrive :
                     changed = true
                 }
 
-                val document = post.document ?: continue
-                if (isFoldersManifest(document.fileName, post.caption)) {
+                val document = post.document
+                if (document != null && isFoldersManifest(document.fileName, post.caption)) {
                     if (update.updateId >= pendingFoldersUpdateId) {
                         pendingFoldersUpdateId = update.updateId
-                        state.pendingFoldersFileId = document.fileId
+                        val manifest = try {
+                            fetchFoldersManifest(token, document.fileId)
+                        } catch (e: IOException) {
+                            state.pendingFoldersFileId = document.fileId
+                            changed = true
+                            if (generation == indexGeneration.load()) {
+                                catalogStore.save(state)
+                            }
+                            if (state.entries.isEmpty() || e.message?.startsWith(TELEGRAM_API_ERROR_PREFIX) == true) throw e
+                            return@withLock state
+                        }
+                        applyFoldersManifest(state, manifest)
+                        state.pendingFoldersFileId = null
                         changed = true
                     }
                     continue
                 }
+
+                val attachmentFileId = document?.fileId ?: post.photo?.lastOrNull()?.fileId ?: continue
 
                 val rawCaption = post.caption
                 if (parseTdCaption(rawCaption) != null) {
@@ -263,7 +277,7 @@ abstract class TeleDrive :
                         state.entries[post.messageId] = StoredEntry(
                             messageId = post.messageId,
                             chatId = post.chat.id,
-                            telegramFileId = document.fileId,
+                            telegramFileId = attachmentFileId,
                             messageTimestamp = post.effectiveTimestamp,
                             caption = rawCaption!!,
                         )
@@ -297,12 +311,7 @@ abstract class TeleDrive :
                 if (state.entries.isEmpty() || e.message?.startsWith(TELEGRAM_API_ERROR_PREFIX) == true) throw e
                 return@withLock state
             }
-            for (override in manifest.co) {
-                val existing = state.overrides[override.m]
-                if (existing == null || toEpochMillis(override.t) >= toEpochMillis(existing.timestamp)) {
-                    state.overrides[override.m] = StoredOverride(override.c, override.t)
-                }
-            }
+            applyFoldersManifest(state, manifest)
             state.pendingFoldersFileId = null
             changed = true
         }

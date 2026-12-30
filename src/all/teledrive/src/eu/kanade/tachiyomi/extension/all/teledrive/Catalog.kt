@@ -90,6 +90,29 @@ fun parseTdCaption(rawCaption: String?): TdCaption? {
 fun isFoldersManifest(fileName: String?, caption: String?): Boolean = fileName.equals(FOLDERS_FILE_NAME, ignoreCase = true) ||
     caption?.contains(FOLDERS_CAPTION_TAG, ignoreCase = true) == true
 
+fun applyFoldersManifest(state: CatalogState, manifest: FoldersManifest) {
+    for (override in manifest.co) {
+        if (parseTdCaption(override.c) == null) continue
+        val overrideMillis = toEpochMillis(override.t)
+
+        val existingOverride = state.overrides[override.m]
+        if (existingOverride == null || overrideMillis >= toEpochMillis(existingOverride.timestamp)) {
+            state.overrides[override.m] = StoredOverride(override.c, override.t)
+        }
+
+        val existingEntry = state.entries[override.m]
+        if (existingEntry != null && overrideMillis >= toEpochMillis(existingEntry.messageTimestamp)) {
+            state.entries[override.m] = StoredEntry(
+                messageId = existingEntry.messageId,
+                chatId = existingEntry.chatId,
+                telegramFileId = existingEntry.telegramFileId,
+                messageTimestamp = maxOf(existingEntry.messageTimestamp, override.t),
+                caption = override.c,
+            )
+        }
+    }
+}
+
 fun normalizePathSegments(path: String): List<String> = path.split('/')
     .map { it.trim() }
     .filter { it.isNotEmpty() }

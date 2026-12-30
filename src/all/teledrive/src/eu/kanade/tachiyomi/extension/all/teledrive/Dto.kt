@@ -26,7 +26,8 @@ class TelegramMessage(
     val chat: TelegramChat,
     val date: Long = 0L,
     @SerialName("edit_date") private val editDate: Long?,
-    val document: TelegramDocument?,
+    val document: TelegramDocument? = null,
+    val photo: List<TelegramPhotoSize>? = null,
     val caption: String?,
 ) {
     val effectiveTimestamp: Long get() = editDate ?: date
@@ -41,6 +42,11 @@ class TelegramChat(
 class TelegramDocument(
     @SerialName("file_id") val fileId: String,
     @SerialName("file_name") val fileName: String?,
+)
+
+@Serializable
+class TelegramPhotoSize(
+    @SerialName("file_id") val fileId: String,
 )
 
 @Serializable
