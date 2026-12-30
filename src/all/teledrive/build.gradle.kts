@@ -6,7 +6,7 @@ plugins {
 
 keiyoushi {
     name = "TeleDrive"
-    versionCode = 8
+    versionCode = 9
     contentWarning = ContentWarning.NSFW
 
     source {

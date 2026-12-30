@@ -68,6 +68,20 @@ class CatalogStore(private val file: File) {
     }
 
     @Synchronized
+    fun exportJson(): String = if (file.isFile) {
+        file.readText()
+    } else {
+        CatalogState().toJsonString()
+    }
+
+    @Synchronized
+    fun importJson(rawJson: String): CatalogState {
+        val state = rawJson.parseAs<CatalogState>()
+        save(state)
+        return state
+    }
+
+    @Synchronized
     fun removeFileId(fileId: String): Boolean {
         val state = load()
         val removedIds = state.entries.entries

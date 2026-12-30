@@ -1,10 +1,14 @@
 package eu.kanade.tachiyomi.extension.all.teledrive
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.text.InputType
 import android.widget.Toast
 import androidx.preference.CheckBoxPreference
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
+import androidx.preference.Preference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
@@ -23,6 +27,7 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.SerializationException
 import okhttp3.CacheControl
 import okhttp3.Dispatcher
 import okhttp3.HttpUrl
@@ -615,6 +620,50 @@ abstract class TeleDrive :
         }
         screen.addPreference(deleteMangaPreference)
 
+        Preference(screen.context).apply {
+            key = PREF_EXPORT_INDEX
+            title = "Export Local Index (Copy JSON)"
+            summary = "Copy the current local index JSON to clipboard"
+            setOnPreferenceClickListener {
+                val json = catalogStore.exportJson()
+                val clipboard = screen.context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("TeleDrive Local Index", json))
+                Toast.makeText(screen.context, "Local index copied to clipboard", Toast.LENGTH_SHORT).show()
+                true
+            }
+        }.also(screen::addPreference)
+
+        EditTextPreference(screen.context).apply {
+            key = PREF_IMPORT_INDEX
+            title = "Import Local Index (Paste JSON)"
+            summary = "Restore the local index from pasted JSON"
+            dialogMessage = "Paste a previously exported TeleDrive local index JSON."
+            setOnPreferenceChangeListener { preference, newValue ->
+                val raw = (newValue as String).trim()
+                val editTextPref = preference as EditTextPreference
+                if (raw.isEmpty()) {
+                    editTextPref.text = ""
+                    Toast.makeText(screen.context, "Paste local index JSON first", Toast.LENGTH_SHORT).show()
+                    return@setOnPreferenceChangeListener false
+                }
+                try {
+                    catalogStore.importJson(raw)
+                    indexGeneration.incrementAndFetch()
+                    clearFilePathCache()
+                    lastSyncAt = null
+                    refreshDeleteMangaEntries()
+                    Toast.makeText(screen.context, "Local index imported", Toast.LENGTH_SHORT).show()
+                } catch (_: SerializationException) {
+                    Toast.makeText(screen.context, "Invalid local index JSON", Toast.LENGTH_SHORT).show()
+                } catch (_: IllegalArgumentException) {
+                    Toast.makeText(screen.context, "Invalid local index JSON", Toast.LENGTH_SHORT).show()
+                }
+                editTextPref.text = ""
+                // Always return false so raw JSON is not stored in SharedPreferences
+                false
+            }
+        }.also(screen::addPreference)
+
         CheckBoxPreference(screen.context).apply {
             key = PREF_RESET_INDEX
             title = "Reset Local Index"
@@ -651,6 +700,8 @@ abstract class TeleDrive :
         private const val PREF_ROOT_FOLDER = "root_folder"
         private const val PREF_CHANNEL_ID = "channel_id"
         private const val PREF_DELETE_MANGA = "delete_manga"
+        private const val PREF_EXPORT_INDEX = "export_index"
+        private const val PREF_IMPORT_INDEX = "import_index"
         private const val PREF_RESET_INDEX = "reset_index"
 
         private const val DEFAULT_ROOT_FOLDER = "Mangas"
