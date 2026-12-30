@@ -82,6 +82,40 @@ class CatalogStore(private val file: File) {
     }
 
     @Synchronized
+    fun removeManga(mangaKey: String, rootFolder: String): Boolean {
+        val rootSegments = normalizePathSegments(rootFolder)
+        if (rootSegments.isEmpty()) return false
+
+        val state = load()
+        val removedIds = state.entries.entries.mapNotNull { (messageId, entry) ->
+            val override = state.overrides[messageId]
+            val effectiveCaption = if (override != null && toEpochMillis(override.timestamp) >= toEpochMillis(entry.messageTimestamp)) {
+                override.caption
+            } else {
+                entry.caption
+            }
+            val parsed = parseTdCaption(effectiveCaption) ?: return@mapNotNull null
+            val segments = normalizePathSegments(parsed.p)
+            if (segments.size <= rootSegments.size) return@mapNotNull null
+            val matchesRoot = segments.take(rootSegments.size)
+                .zip(rootSegments)
+                .all { (actual, expected) -> actual.equals(expected, ignoreCase = true) }
+            if (!matchesRoot) return@mapNotNull null
+
+            val relative = segments.drop(rootSegments.size)
+            if (normalizeKey(relative[0]) == mangaKey) messageId else null
+        }
+
+        if (removedIds.isEmpty()) return false
+        for (messageId in removedIds) {
+            state.entries.remove(messageId)
+            state.overrides.remove(messageId)
+        }
+        save(state)
+        return true
+    }
+
+    @Synchronized
     fun clear() {
         file.delete()
         File(file.parentFile, "${file.name}.tmp").delete()

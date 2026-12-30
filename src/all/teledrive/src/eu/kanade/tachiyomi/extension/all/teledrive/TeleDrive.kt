@@ -4,6 +4,7 @@ import android.text.InputType
 import android.widget.Toast
 import androidx.preference.CheckBoxPreference
 import androidx.preference.EditTextPreference
+import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.model.FilterList
@@ -577,6 +578,44 @@ abstract class TeleDrive :
             }
         }.also(screen::addPreference)
 
+        val deleteMangaPreference = ListPreference(screen.context).apply {
+            key = PREF_DELETE_MANGA
+            title = "Delete Specific Manga"
+            summary = "Remove a single manga from the local index without resetting everything"
+            dialogTitle = "Delete Specific Manga"
+            setDefaultValue("")
+        }
+
+        fun refreshDeleteMangaEntries() {
+            val mangas = buildLibrary(catalogStore.load(), rootFolder)
+                .sortedWith { a, b -> NATURAL_COMPARATOR.compare(a.title, b.title) }
+            deleteMangaPreference.entries = mangas.map { it.title }.toTypedArray()
+            deleteMangaPreference.entryValues = mangas.map { it.key }.toTypedArray()
+            deleteMangaPreference.value = ""
+            deleteMangaPreference.isEnabled = mangas.isNotEmpty()
+        }
+
+        refreshDeleteMangaEntries()
+        deleteMangaPreference.setOnPreferenceChangeListener { _, newValue ->
+            val selectedKey = (newValue as? String).orEmpty()
+            if (selectedKey.isNotEmpty()) {
+                val selectedTitle = deleteMangaPreference.entries.indices
+                    .firstOrNull { deleteMangaPreference.entryValues[it].toString() == selectedKey }
+                    ?.let { deleteMangaPreference.entries[it].toString() }
+                    ?: selectedKey
+                indexGeneration.incrementAndFetch()
+                if (catalogStore.removeManga(selectedKey, rootFolder)) {
+                    clearFilePathCache()
+                    Toast.makeText(screen.context, "Removed '$selectedTitle' from local index", Toast.LENGTH_SHORT).show()
+                }
+                refreshDeleteMangaEntries()
+            }
+            deleteMangaPreference.value = ""
+            // Always return false so the preference resets to empty after acting
+            false
+        }
+        screen.addPreference(deleteMangaPreference)
+
         CheckBoxPreference(screen.context).apply {
             key = PREF_RESET_INDEX
             title = "Reset Local Index"
@@ -588,6 +627,7 @@ abstract class TeleDrive :
                     catalogStore.clear()
                     clearFilePathCache()
                     lastSyncAt = null
+                    refreshDeleteMangaEntries()
                     Toast.makeText(screen.context, "Local TeleDrive index cleared", Toast.LENGTH_SHORT).show()
                 }
                 // Always keep unchecked so it works as a repeatable action toggle
@@ -611,6 +651,7 @@ abstract class TeleDrive :
         private const val PREF_BOT_TOKEN = "bot_token"
         private const val PREF_ROOT_FOLDER = "root_folder"
         private const val PREF_CHANNEL_ID = "channel_id"
+        private const val PREF_DELETE_MANGA = "delete_manga"
         private const val PREF_RESET_INDEX = "reset_index"
 
         private const val DEFAULT_ROOT_FOLDER = "Mangas"
