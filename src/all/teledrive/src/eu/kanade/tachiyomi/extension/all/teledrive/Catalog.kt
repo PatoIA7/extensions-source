@@ -20,6 +20,7 @@ class IndexedFile(
     val name: String,
     val pathSegments: List<String>,
     val updatedAtMillis: Long,
+    val fileUniqueId: String? = null,
 )
 
 class IndexedChapter(
@@ -27,6 +28,7 @@ class IndexedChapter(
     val name: String,
     val updatedAtMillis: Long,
     val pages: List<IndexedFile>,
+    val archiveFile: IndexedFile? = null,
 )
 
 class IndexedManga(
@@ -206,7 +208,8 @@ fun buildLibrary(state: CatalogState, rootFolder: String): List<IndexedManga> {
         }
 
         val parsed = parseTdCaption(effectiveCaption) ?: continue
-        if (!parsed.isDisplayableImage) continue
+        if (!parsed.isDisplayableImage && !parsed.isArchive) continue
+        if (parsed.isArchive && entry.fileSize != null && entry.fileSize > MAX_ARCHIVE_FILE_SIZE) continue
 
         val segments = normalizePathSegments(parsed.p)
         if (segments.size <= rootSegments.size) continue
@@ -232,9 +235,28 @@ fun buildLibrary(state: CatalogState, rootFolder: String): List<IndexedManga> {
             name = parsed.n.trim(),
             pathSegments = relative,
             updatedAtMillis = updatedAt,
+            fileUniqueId = entry.fileUniqueId?.takeIf { it.isNotBlank() } ?: parsed.id,
         )
 
-        if (relative.size == 1) {
+        if (parsed.isArchive) {
+            val chapterBaseName = file.name.substringBeforeLast('.', file.name).trim().ifEmpty { file.name }
+            val chapterName = if (relative.size == 1) {
+                chapterBaseName
+            } else {
+                "${relative.drop(1).joinToString("/")}/$chapterBaseName"
+            }
+            val chapterKey = "$mangaKey/${normalizeKey(chapterName)}"
+            val existing = acc.archiveChapters[chapterKey]
+            if (existing == null || updatedAt >= existing.updatedAtMillis) {
+                acc.archiveChapters[chapterKey] = IndexedChapter(
+                    key = chapterKey,
+                    name = chapterName,
+                    updatedAtMillis = updatedAt,
+                    pages = emptyList(),
+                    archiveFile = file,
+                )
+            }
+        } else if (relative.size == 1) {
             val baseName = file.name.substringBeforeLast('.', "")
             if (baseName.equals("cover", ignoreCase = true)) {
                 acc.covers += file
@@ -253,19 +275,20 @@ fun buildLibrary(state: CatalogState, rootFolder: String): List<IndexedManga> {
     return grouped.values.mapNotNull { acc ->
         val chapters = mutableListOf<IndexedChapter>()
 
-        acc.chapters.values
-            .sortedWith { a, b -> NATURAL_COMPARATOR.compare(a.name, b.name) }
-            .forEach { chapterAcc ->
-                val pages = chapterAcc.pages.sortedWith { a, b -> NATURAL_COMPARATOR.compare(a.name, b.name) }
-                if (pages.isNotEmpty()) {
-                    chapters += IndexedChapter(
-                        key = chapterAcc.key,
-                        name = chapterAcc.name,
-                        updatedAtMillis = chapterAcc.updatedAtMillis,
-                        pages = pages,
-                    )
-                }
+        acc.chapters.values.forEach { chapterAcc ->
+            val pages = chapterAcc.pages.sortedWith { a, b -> NATURAL_COMPARATOR.compare(a.name, b.name) }
+            if (pages.isNotEmpty()) {
+                chapters += IndexedChapter(
+                    key = chapterAcc.key,
+                    name = chapterAcc.name,
+                    updatedAtMillis = chapterAcc.updatedAtMillis,
+                    pages = pages,
+                )
             }
+        }
+
+        chapters += acc.archiveChapters.values
+        chapters.sortWith { a, b -> NATURAL_COMPARATOR.compare(a.name, b.name) }
 
         if (acc.rootPages.isNotEmpty()) {
             val sortedRootPages = acc.rootPages.sortedWith { a, b -> NATURAL_COMPARATOR.compare(a.name, b.name) }
@@ -301,6 +324,7 @@ private class MangaAccumulator(
     val covers = mutableListOf<IndexedFile>()
     val rootPages = mutableListOf<IndexedFile>()
     val chapters = linkedMapOf<String, ChapterAccumulator>()
+    val archiveChapters = linkedMapOf<String, IndexedChapter>()
 }
 
 private class ChapterAccumulator(

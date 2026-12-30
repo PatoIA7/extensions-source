@@ -33,14 +33,19 @@ import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.asResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.ForwardingSource
 import okio.buffer
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.Semaphore
+import java.util.zip.ZipFile
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.incrementAndFetch
@@ -58,6 +63,10 @@ abstract class TeleDrive :
 
     private val catalogStore by lazy {
         CatalogStore(applicationContext.filesDir.resolve("teledrive_index_$id.json"))
+    }
+
+    private val archiveCacheDir by lazy {
+        applicationContext.cacheDir.resolve(ARCHIVE_CACHE_DIR).apply { mkdirs() }
     }
 
     private val syncMutex = Mutex()
@@ -160,6 +169,28 @@ abstract class TeleDrive :
         val mangaKey = chapter.url.substringBefore('/')
         val indexedManga = buildLibrary(state, rootFolder).firstOrNull { it.key == mangaKey } ?: return emptyList()
         val indexedChapter = indexedManga.chapters.firstOrNull { it.key == chapter.url } ?: return emptyList()
+
+        val archiveFile = indexedChapter.archiveFile
+        if (archiveFile != null) {
+            val fileUniqueId = archiveFile.fileUniqueId ?: archiveFile.telegramFileId
+            val cachedZip = downloadArchiveIfNeeded(archiveFile.telegramFileId, fileUniqueId)
+            val entries = ZipFile(cachedZip).use { zip ->
+                zip.entries().asSequence()
+                    .filter { entry ->
+                        if (entry.isDirectory) return@filter false
+                        val name = entry.name
+                        val segments = name.split('/')
+                        if (segments.any { it == "__MACOSX" || it.startsWith('.') }) return@filter false
+                        name.substringAfterLast('.', "").lowercase() in IMAGE_EXTENSIONS
+                    }
+                    .map { it.name }
+                    .sortedWith(NATURAL_COMPARATOR)
+                    .toList()
+            }
+            return entries.mapIndexed { index, entryName ->
+                Page(index, imageUrl = archivePageUrl(fileUniqueId, entryName))
+            }
+        }
 
         return indexedChapter.pages.mapIndexed { index, file ->
             Page(index, imageUrl = fileUrl(file.telegramFileId))
@@ -274,7 +305,10 @@ abstract class TeleDrive :
                     continue
                 }
 
-                val attachmentFileId = document?.fileId ?: post.photo?.lastOrNull()?.fileId ?: continue
+                val photo = post.photo?.lastOrNull()
+                val attachmentFileId = document?.fileId ?: photo?.fileId ?: continue
+                val attachmentFileUniqueId = document?.fileUniqueId ?: photo?.fileUniqueId
+                val attachmentFileSize = document?.fileSize ?: photo?.fileSize
 
                 val rawCaption = post.caption
                 if (parseTdCaption(rawCaption) != null) {
@@ -286,6 +320,8 @@ abstract class TeleDrive :
                             telegramFileId = attachmentFileId,
                             messageTimestamp = post.effectiveTimestamp,
                             caption = rawCaption!!,
+                            fileUniqueId = attachmentFileUniqueId,
+                            fileSize = attachmentFileSize,
                         )
                         changed = true
                     }
@@ -362,9 +398,64 @@ abstract class TeleDrive :
         }
     }
 
+    private suspend fun downloadArchiveIfNeeded(fileId: String, fileUniqueId: String): File {
+        val target = File(archiveCacheDir, "$fileUniqueId.zip")
+        if (target.isFile && target.length() > 0L) return target
+
+        val token = botToken
+        if (token.isEmpty()) {
+            throw IOException("Set your Telegram Bot Token in TeleDrive extension settings")
+        }
+
+        val getFileRequest = Request.Builder()
+            .url(botApiUrl(token, "getFile").newBuilder().addQueryParameter("file_id", fileId).build())
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .fetch(Fetch.NONE)
+            .build()
+
+        val fileResponse = client.call(getFileRequest, ensureSuccess = false)
+            .parseAs<TelegramResponse<TelegramFile>>()
+        if (!fileResponse.ok) {
+            throw IOException(formatTelegramError(fileResponse.errorCode, fileResponse.description))
+        }
+        val filePath = fileResponse.result?.filePath
+            ?: throw IOException("Telegram getFile returned no file_path for archive")
+
+        val downloadRequest = Request.Builder()
+            .url(telegramFileUrl(token, filePath))
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .fetch(Fetch.NONE)
+            .build()
+
+        val tmp = File(archiveCacheDir, "$fileUniqueId.zip.tmp")
+        client.call(downloadRequest, ensureSuccess = false).use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("Failed to download archive (HTTP ${response.code})")
+            }
+            response.body.byteStream().use { input ->
+                tmp.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+        }
+        if (!tmp.renameTo(target)) {
+            target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.delete()
+                throw IOException("Failed to cache TeleDrive archive")
+            }
+        }
+        return target
+    }
+
     private fun teledriveInterceptor(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val url = request.url
+
+        if (url.host == ARCHIVE_HOST && url.pathSegments.size == 2) {
+            return serveArchiveEntry(request, url.pathSegments[0], url.pathSegments[1])
+        }
+
         if (url.host != LOCAL_HOST || url.pathSegments.size != 2 || url.pathSegments[0] != "file") {
             return chain.proceed(request)
         }
@@ -396,6 +487,36 @@ abstract class TeleDrive :
         }
 
         return response
+    }
+
+    private fun serveArchiveEntry(request: Request, fileUniqueId: String, entryName: String): Response {
+        val archiveFile = File(archiveCacheDir, "$fileUniqueId.zip")
+        if (!archiveFile.isFile) {
+            throw IOException("Cached archive not found for $fileUniqueId")
+        }
+        val bytes = ZipFile(archiveFile).use { zip ->
+            val entry = zip.getEntry(entryName)
+                ?: throw IOException("Entry not found in archive: $entryName")
+            zip.getInputStream(entry).use { it.readBytes() }
+        }
+        val contentType = imageContentType(entryName)
+        return Response.Builder()
+            .request(request)
+            .protocol(Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .header("Content-Type", contentType)
+            .body(bytes.toResponseBody(contentType.toMediaType()))
+            .build()
+    }
+
+    private fun imageContentType(fileName: String): String = when (fileName.substringAfterLast('.', "").lowercase()) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "webp" -> "image/webp"
+        "avif" -> "image/avif"
+        "gif" -> "image/gif"
+        else -> "application/octet-stream"
     }
 
     private fun fetchFilePath(chain: Interceptor.Chain, token: String, fileId: String): String {
@@ -512,6 +633,14 @@ abstract class TeleDrive :
         .host(LOCAL_HOST)
         .addPathSegment("file")
         .addPathSegment(fileId)
+        .build()
+        .toString()
+
+    private fun archivePageUrl(fileUniqueId: String, entryName: String): String = HttpUrl.Builder()
+        .scheme("https")
+        .host(ARCHIVE_HOST)
+        .addPathSegment(fileUniqueId)
+        .addPathSegment(entryName)
         .build()
         .toString()
 
@@ -706,6 +835,8 @@ abstract class TeleDrive :
 
         private const val DEFAULT_ROOT_FOLDER = "Mangas"
         private const val LOCAL_HOST = "teledrive.local"
+        private const val ARCHIVE_HOST = "teledrive.archive"
+        private const val ARCHIVE_CACHE_DIR = "teledrive_archives"
         private const val ALLOWED_UPDATES_JSON = """["channel_post","edited_channel_post"]"""
         private const val TELEGRAM_API_ERROR_PREFIX = "Telegram API error"
 

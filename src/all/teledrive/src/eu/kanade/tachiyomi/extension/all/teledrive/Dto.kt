@@ -41,12 +41,16 @@ class TelegramChat(
 @Serializable
 class TelegramDocument(
     @SerialName("file_id") val fileId: String,
+    @SerialName("file_unique_id") val fileUniqueId: String? = null,
     @SerialName("file_name") val fileName: String?,
+    @SerialName("file_size") val fileSize: Long? = null,
 )
 
 @Serializable
 class TelegramPhotoSize(
     @SerialName("file_id") val fileId: String,
+    @SerialName("file_unique_id") val fileUniqueId: String? = null,
+    @SerialName("file_size") val fileSize: Long? = null,
 )
 
 @Serializable
@@ -69,13 +73,24 @@ class TdCaption(
     val pc: Int = 0,
     val pi: Int = 0,
 ) {
+    private val extension: String
+        get() = n.substringAfterLast('.', "").lowercase()
+
     val isDisplayableImage: Boolean
         get() = tr == null &&
             !hd &&
             !ar &&
             !e &&
             pc <= 1 &&
-            n.substringAfterLast('.', "").lowercase() in IMAGE_EXTENSIONS
+            extension in IMAGE_EXTENSIONS
+
+    val isArchive: Boolean
+        get() = tr == null &&
+            !hd &&
+            !ar &&
+            !e &&
+            pc <= 1 &&
+            extension in ARCHIVE_EXTENSIONS
 }
 
 @Serializable
@@ -112,6 +127,8 @@ class StoredEntry(
     val telegramFileId: String,
     val messageTimestamp: Long,
     val caption: String,
+    val fileUniqueId: String? = null,
+    val fileSize: Long? = null,
 )
 
 @Serializable
@@ -121,3 +138,5 @@ class StoredOverride(
 )
 
 val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "avif", "gif")
+val ARCHIVE_EXTENSIONS = setOf("cbz", "zip")
+const val MAX_ARCHIVE_FILE_SIZE = 20L * 1024L * 1024L
