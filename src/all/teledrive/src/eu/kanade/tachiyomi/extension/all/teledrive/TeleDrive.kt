@@ -582,7 +582,6 @@ abstract class TeleDrive :
             key = PREF_DELETE_MANGA
             title = "Delete Specific Manga"
             summary = "Remove a single manga from the local index without resetting everything"
-            setDialogTitle("Delete Specific Manga")
             setDefaultValue("")
         }
 
