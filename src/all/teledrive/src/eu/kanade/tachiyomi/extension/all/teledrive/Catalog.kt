@@ -5,6 +5,7 @@ import keiyoushi.utils.toJsonString
 import kotlinx.serialization.SerializationException
 import java.io.File
 import java.io.IOException
+import java.math.BigInteger
 
 const val TD_CAPTION_PREFIX = "td1:"
 private const val TD_ENCRYPTED_PREFIX = "tde1:"
@@ -297,52 +298,29 @@ private class ChapterAccumulator(
 }
 
 val NATURAL_COMPARATOR: Comparator<String> = Comparator { a, b ->
-    var ia = 0
-    var ib = 0
-    val na = a.length
-    val nb = b.length
+    val chunksA = NATURAL_CHUNK_REGEX.findAll(a).map { it.value }.toList()
+    val chunksB = NATURAL_CHUNK_REGEX.findAll(b).map { it.value }.toList()
+    val minSize = minOf(chunksA.size, chunksB.size)
 
-    while (ia < na && ib < nb) {
-        val ca = a[ia]
-        val cb = b[ib]
+    for (i in 0 until minSize) {
+        val partA = chunksA[i]
+        val partB = chunksB[i]
+        val isNumA = partA[0].isDigit()
+        val isNumB = partB[0].isDigit()
 
-        if (ca.isDigit() && cb.isDigit()) {
-            var ea = ia
-            while (ea < na && a[ea].isDigit()) ea++
-            var eb = ib
-            while (eb < nb && b[eb].isDigit()) eb++
-
-            var za = ia
-            while (za < ea && a[za] == '0') za++
-            var zb = ib
-            while (zb < eb && b[zb] == '0') zb++
-
-            val lenA = ea - za
-            val lenB = eb - zb
-            if (lenA != lenB) return@Comparator lenA - lenB
-
-            for (k in 0 until lenA) {
-                val da = a[za + k]
-                val db = b[zb + k]
-                if (da != db) return@Comparator da - db
-            }
-
-            // Tie-break numbers with identical value by raw digit length (e.g. "01" vs "1")
-            val rawLenDiff = (ea - ia) - (eb - ib)
-            if (rawLenDiff != 0) return@Comparator rawLenDiff
-
-            ia = ea
-            ib = eb
+        val result = if (isNumA && isNumB) {
+            val numCmp = BigInteger(partA).compareTo(BigInteger(partB))
+            if (numCmp != 0) numCmp else partA.length.compareTo(partB.length)
         } else {
-            val diff = ca.lowercaseChar() - cb.lowercaseChar()
-            if (diff != 0) return@Comparator diff
-            ia++
-            ib++
+            partA.compareTo(partB, ignoreCase = true)
         }
+
+        if (result != 0) return@Comparator result
     }
 
-    na - nb
+    chunksA.size.compareTo(chunksB.size)
 }
 
+private val NATURAL_CHUNK_REGEX = Regex("""\d+|\D+""")
 private val WHITESPACE_REGEX = Regex("""\s+""")
 private const val SECONDS_CUTOFF = 1_000_000_000_000L
