@@ -582,7 +582,7 @@ abstract class TeleDrive :
             key = PREF_DELETE_MANGA
             title = "Delete Specific Manga"
             summary = "Remove a single manga from the local index without resetting everything"
-            dialogTitle = "Delete Specific Manga"
+            setDialogTitle("Delete Specific Manga")
             setDefaultValue("")
         }
 
@@ -592,7 +592,7 @@ abstract class TeleDrive :
             deleteMangaPreference.entries = mangas.map { it.title }.toTypedArray()
             deleteMangaPreference.entryValues = mangas.map { it.key }.toTypedArray()
             deleteMangaPreference.value = ""
-            deleteMangaPreference.isEnabled = mangas.isNotEmpty()
+            deleteMangaPreference.setEnabled(mangas.isNotEmpty())
         }
 
         refreshDeleteMangaEntries()
