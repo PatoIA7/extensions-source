@@ -6,7 +6,7 @@ plugins {
 
 keiyoushi {
     name = "ONF Hentai"
-    versionCode = 1
+    versionCode = 2
     contentWarning = ContentWarning.NSFW
 
     source {
@@ -18,6 +18,6 @@ keiyoushi {
         host("onfhentai.com")
         host("www.onfhentai.com")
         path("/manga/..*")
-        path("/lector/..*")
+        path("/capitulo/..*")
     }
 }

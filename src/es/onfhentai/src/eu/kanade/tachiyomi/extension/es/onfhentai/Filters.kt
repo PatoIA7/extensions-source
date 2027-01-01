@@ -2,20 +2,28 @@ package eu.kanade.tachiyomi.extension.es.onfhentai
 
 import eu.kanade.tachiyomi.source.model.Filter
 
-class TabFilter : Filter.Select<String>("Categoría principal", tabs.map { it.first }.toTypedArray()) {
-    val selected get() = tabs[state].second
+class TypeFilter : Filter.Select<String>("Formato", types.map { it.first }.toTypedArray()) {
+    val selected get() = types[state].second
 
     companion object {
-        private val tabs = arrayOf(
-            "General" to "general",
+        private val types = arrayOf(
+            "Todos los formatos" to "",
             "Manga" to "manga",
+            "Hentai Regular" to "hentai_regular",
             "Manhwa" to "manhwa",
-            "BL / Yaoi" to "yaoi",
-            "GL / Yuri" to "yuri",
+            "Manhua" to "manhua",
         )
     }
 }
 
-class GenreOption(name: String, val id: String) : Filter.CheckBox(name)
+class SortFilter : Filter.Select<String>("Ordenar", sorts.map { it.first }.toTypedArray()) {
+    val selected get() = sorts[state].second
 
-class GenreFilter(genres: List<GenreDto>) : Filter.Group<GenreOption>("Géneros", genres.map { GenreOption(it.name, it.id) })
+    companion object {
+        private val sorts = arrayOf(
+            "Más recientes" to "recent",
+            "Más leídos" to "popular",
+            "A–Z" to "title",
+        )
+    }
+}
